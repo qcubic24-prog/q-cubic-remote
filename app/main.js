@@ -18,6 +18,11 @@ let target = null;     // { kind: 'screen' } | { kind: 'window', sourceId, hwnd 
 let lastHwnd = 0;      // the app window the phone showed last
 const startHidden = process.argv.includes('--hidden');
 
+// Q-CUBIC runs hidden in the tray most of the time: never slow it down, or a phone could not reach it.
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 }
@@ -133,7 +138,11 @@ app.whenReady().then(() => {
     desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } }).then((sources) => {
       const primaryId = String(screen.getPrimaryDisplay().id);
       const src = sources.find((s) => s.display_id === primaryId) || sources[0];
-      callback(src ? { video: src } : {});
+      if (!src) { callback({}); return; }
+      // The PC's sound goes to the phone too ("loopback" = everything the PC plays).
+      const res = { video: src };
+      if (request.audioRequested) res.audio = 'loopback';
+      callback(res);
     }).catch(() => callback({}));
   });
 
@@ -188,6 +197,20 @@ app.whenReady().then(() => {
       }
       case 'desktop': target = { kind: 'screen' }; return { ok: true };
       case 'home': target = null; return { ok: true };
+      // Three-finger swipes on the phone: down = put the app away, up = bring the last app back.
+      case 'minimize': {
+        const h = (target && target.hwnd) || lastHwnd;
+        if (h) qos.minimize(h);
+        target = null;
+        return { ok: true };
+      }
+      case 'maximize': {
+        if (!lastHwnd || !qos.isWindow(lastHwnd)) return { ok: false };
+        const prev = target && target.want;
+        target = { kind: 'window', sourceId: null, hwnd: lastHwnd, want: prev || null, aspect: args.aspect };
+        qos.phoneShape(lastHwnd, args.aspect);
+        return { ok: true, name: '', crop: true };
+      }
       case 'volume': await qos.setVolume(args.value); return { ok: true };
       case 'mute': qos.toggleMute(); return { ok: true };
       case 'brightness': await qos.setBrightness(args.value); return { ok: true };
