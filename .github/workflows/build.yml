@@ -101,6 +101,29 @@ jobs:
             [ -f "$d/ic_launcher_foreground.png" ] && cp www/icon-192.png "$d/ic_launcher_foreground.png" || true
           done
           rm -rf android/app/src/main/res/mipmap-anydpi-v26
+          # Let the app play the PC's sound: the phone's web view needs this permission and setting
+          # to play sound from a live connection, and the volume keys should control it.
+          grep -q MODIFY_AUDIO_SETTINGS android/app/src/main/AndroidManifest.xml || sed -i 's#</manifest>#    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n</manifest>#' android/app/src/main/AndroidManifest.xml
+          grep MODIFY_AUDIO_SETTINGS android/app/src/main/AndroidManifest.xml
+          MA=$(find android/app/src/main/java -name MainActivity.java)
+          cat > "$MA" <<'JAVA'
+          package com.qcubic.remote;
+
+          import android.media.AudioManager;
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  setVolumeControlStream(AudioManager.STREAM_MUSIC);
+                  try {
+                      getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
+                  } catch (Exception e) { }
+              }
+          }
+          JAVA
           npx cap sync android
           cd android
           chmod +x gradlew
