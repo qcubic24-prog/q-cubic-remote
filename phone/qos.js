@@ -143,12 +143,15 @@
     $('qnav').style.display = name === 'qlock' ? 'none' : 'flex';
     // The keyboard button only appears while a PC app is open.
     $('qnKb').style.display = name === 'qappv' ? 'flex' : 'none';
+    $('qnMouse').style.display = name === 'qappv' ? 'flex' : 'none';
+    try { $('qnMouse').classList.toggle('on', M.on); appv.classList.toggle('mouse', M.on); } catch (e) {}
     $('qnThird').classList.toggle('on', name === 'qrec');
     closeAc();
   }
 
   // Tell the PC to stop showing the app (called after leaving the app screen or All tabs).
   async function leaveAppView() {
+    if (wide) { wide = false; try { screen.orientation.unlock(); } catch (e) {} }
     try { await req('home', {}, 8000); } catch (e) {}
   }
 
@@ -168,6 +171,44 @@
     showScreen('qstart', false);
     if (wasApp) leaveAppView();
   }
+
+  // ---------- three-finger escape (works on every screen, even if an app seems stuck) ----------
+  // Swipe down with three fingers = minimize the app on the PC and go to Start.
+  // Swipe up with three fingers = bring the last app back, full size.
+  (() => {
+    let g3 = null;
+    document.addEventListener('touchstart', (e) => {
+      if (!root.classList.contains('on')) return;
+      if (e.touches.length === 3) {
+        const y = [...e.touches].reduce((a, t) => a + t.clientY, 0) / 3;
+        const x = [...e.touches].reduce((a, t) => a + t.clientX, 0) / 3;
+        g3 = { y0: y, x0: x, done: false };
+        if (G.one) { clearTimeout(G.one.timer); G.one = null; }
+        G.two = null;
+      }
+    }, { capture: true, passive: true });
+    document.addEventListener('touchmove', (e) => {
+      if (!g3 || g3.done || e.touches.length < 3) return;
+      const n = e.touches.length;
+      const dy = [...e.touches].reduce((a, t) => a + t.clientY, 0) / n - g3.y0;
+      const dx = [...e.touches].reduce((a, t) => a + t.clientX, 0) / n - g3.x0;
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < 70) return;
+      g3.done = true;
+      buzz(30);
+      if (Math.abs(dx) > Math.abs(dy)) {
+        // Sideways: switch the open app between portrait and landscape.
+        if (S.cur === 'qappv') setWide(!wide); else toast('Open an app first, then swipe sideways with 3 fingers');
+      } else if (dy > 0) {
+        toast('App minimized');
+        req('minimize', {}, 8000).catch(() => {});
+        S.stack = []; showScreen('qstart', false);
+      } else {
+        S.appName = S.appName || 'your app';
+        showOnPhone(S.appName, 'maximize', {});
+      }
+    }, { capture: true, passive: true });
+    document.addEventListener('touchend', (e) => { if (e.touches.length === 0) g3 = null; }, { capture: true, passive: true });
+  })();
 
   window.addEventListener('popstate', () => {
     if (!root.classList.contains('on')) return;
@@ -353,7 +394,23 @@
   const V = { s: 1, tx: 0, ty: 0, base: { x: 0, y: 0, w: 1, h: 1 } };
   const appv = $('qappv'), video = $('qvideo');
 
-  function aspect() { return (appv.clientHeight || window.innerHeight - 52) / (appv.clientWidth || window.innerWidth); }
+  // Shape of the app on the PC = shape of the phone screen. "Landscape" (3-finger sideways swipe)
+  // makes the app wide even while the phone is still upright, until the phone is turned.
+  let wide = false;
+  function aspect() {
+    const a = (appv.clientHeight || window.innerHeight - 52) / (appv.clientWidth || window.innerWidth);
+    return wide && a > 1 ? 1 / a : a;
+  }
+  async function setWide(on) {
+    wide = on;
+    try {
+      if (on) { if (!document.fullscreenElement) await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); }
+      else { await screen.orientation.lock('portrait'); setTimeout(() => { try { screen.orientation.unlock(); } catch (e) {} }, 800); }
+    } catch (e) { toast(on ? 'Landscape: turn your phone sideways' : 'Portrait: turn your phone upright'); }
+    toast(on ? 'Landscape' : 'Portrait');
+    req('reshape', { aspect: aspect() }).catch(() => {});
+    setTimeout(layoutVideo, 300);
+  }
 
   function waiting(text) { $('qwaitText').textContent = text; $('qwait').style.display = 'flex'; video.style.visibility = 'hidden'; }
   function ready() { $('qwait').style.display = 'none'; video.style.visibility = 'visible'; V.s = 1; V.tx = 0; V.ty = 0; layoutVideo(); }
@@ -403,6 +460,7 @@
     video.style.left = V.base.x + 'px'; video.style.top = V.base.y + 'px';
     video.style.width = w + 'px'; video.style.height = h + 'px';
     video.style.transform = 'translate(' + V.tx + 'px,' + V.ty + 'px) scale(' + V.s + ')';
+    try { if (M.on) drawCursor(); } catch (e) {}
   }
   video.addEventListener('loadedmetadata', layoutVideo);
   video.addEventListener('resize', layoutVideo);
@@ -414,6 +472,51 @@
     return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
   }
   const send = (ev) => window.QCR && window.QCR.send(ev);
+
+  // ---------- mouse (for when touch is not enough) ----------
+  // Mouse on: the screen works like a laptop touchpad. Slide = move the pointer, tap = left click,
+  // hold then slide = drag. The L / R buttons click and hold, the middle strip scrolls.
+  const M = { on: false, x: 0.5, y: 0.5, pending: false };
+  try { M.on = localStorage.getItem('qos.mouse') === '1'; } catch (e) {}
+  function setMouse(on) {
+    M.on = !!on;
+    try { localStorage.setItem('qos.mouse', M.on ? '1' : '0'); } catch (e) {}
+    appv.classList.toggle('mouse', M.on);
+    $('qnMouse').classList.toggle('on', M.on);
+    drawCursor();
+    toast(M.on ? 'Mouse on: slide to move the pointer, tap to click' : 'Mouse off: tap where you want');
+  }
+  function drawCursor() {
+    const c = $('qcur');
+    c.style.left = (V.base.x + V.tx + M.x * V.base.w * V.s) + 'px';
+    c.style.top = (V.base.y + V.ty + M.y * V.base.h * V.s) + 'px';
+  }
+  function moveCursor(dx, dy) {
+    const k = 1.6;
+    M.x = Math.min(1, Math.max(0, M.x + dx * k / (V.base.w * V.s)));
+    M.y = Math.min(1, Math.max(0, M.y + dy * k / (V.base.h * V.s)));
+    drawCursor();
+    if (M.pending) return;
+    M.pending = true;
+    requestAnimationFrame(() => { M.pending = false; send({ t: 'move', x: M.x, y: M.y }); });
+  }
+  const mpos = () => ({ x: M.x, y: M.y });
+  function holdBtn(elm, b) {
+    elm.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); elm.setPointerCapture(e.pointerId); elm.classList.add('down'); buzz(12); send({ t: 'down', b, ...mpos() }); });
+    const up = (e) => { e.stopPropagation(); if (!elm.classList.contains('down')) return; elm.classList.remove('down'); send({ t: 'up', b, ...mpos() }); };
+    elm.addEventListener('pointerup', up); elm.addEventListener('pointercancel', up);
+  }
+  holdBtn($('qpL'), 'left');
+  holdBtn($('qpR'), 'right');
+  (() => {
+    const w = $('qpW'); let y0 = null, done = 0;
+    w.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); w.setPointerCapture(e.pointerId); y0 = e.clientY; done = 0; w.classList.add('down'); });
+    w.addEventListener('pointermove', (e) => { if (y0 === null) return; const n = Math.trunc((y0 - e.clientY) / 16) - done; if (n) { send({ t: 'wheel', d: n }); done += n; buzz(5); } });
+    const end = () => { y0 = null; w.classList.remove('down'); };
+    w.addEventListener('pointerup', end); w.addEventListener('pointercancel', end);
+  })();
+  // Touches on the mouse buttons never reach the app below.
+  ['touchstart', 'touchmove', 'touchend'].forEach((ev) => $('qpad').addEventListener(ev, (e) => e.stopPropagation(), { passive: true }));
 
   // Touch like a phone: tap = click, slide up/down = scroll, slide sideways = drag, hold = right click, pinch = zoom.
   const G = { one: null, two: null };
@@ -429,6 +532,12 @@
     }
     if (G.two) return;
     const t = ts[0];
+    if (M.on) {
+      const one = { mouse: true, sx: t.clientX, sy: t.clientY, lx: t.clientX, ly: t.clientY, t0: Date.now(), moved: false, drag: false };
+      one.timer = setTimeout(() => { one.drag = true; buzz(25); send({ t: 'down', b: 'left', ...mpos() }); toast('Drag'); }, 450);
+      G.one = one;
+      return;
+    }
     const one = { sx: t.clientX, sy: t.clientY, t0: Date.now(), mode: null, held: false, wheel: 0, pos: toPc(t.clientX, t.clientY) };
     one.timer = setTimeout(() => { one.held = true; buzz(25); send({ t: 'click', b: 'right', ...one.pos }); }, 550);
     G.one = one;
@@ -452,6 +561,13 @@
     }
     const one = G.one;
     if (!one || ts.length !== 1) return;
+    if (one.mouse) {
+      const t = ts[0];
+      if (!one.moved && Math.hypot(t.clientX - one.sx, t.clientY - one.sy) > 6) { one.moved = true; if (!one.drag) clearTimeout(one.timer); }
+      if (one.moved) moveCursor(t.clientX - one.lx, t.clientY - one.ly);
+      one.lx = t.clientX; one.ly = t.clientY;
+      return;
+    }
     const t = ts[0], dx = t.clientX - one.sx, dy = t.clientY - one.sy;
     if (!one.mode && !one.held && Math.hypot(dx, dy) > 10) {
       clearTimeout(one.timer);
@@ -474,6 +590,12 @@
     const one = G.one;
     if (!one || e.touches.length) return;
     clearTimeout(one.timer);
+    if (one.mouse) {
+      if (one.drag) send({ t: 'up', b: 'left', ...mpos() });
+      else if (!one.moved && Date.now() - one.t0 < 350) { send({ t: 'click', b: 'left', ...mpos() }); buzz(8); }
+      G.one = null;
+      return;
+    }
     if (one.mode === 'drag') send({ t: 'up', b: 'left', ...one.pos });
     else if (!one.mode && !one.held) send({ t: 'click', b: 'left', ...one.pos });
     G.one = null;
@@ -629,6 +751,7 @@
     // All tabs: every app window open on the PC, from any screen.
     $('qnThird').onclick = () => openRecents();
     $('qnKb').onclick = () => { if (S.cur === 'qappv') { resetKb(); kb.focus(); } };
+    $('qnMouse').onclick = () => setMouse(!M.on);
     $('qallBtn').onclick = () => { showScreen('qapps'); renderApps(); };
     $('qsearch').addEventListener('input', renderApps);
     root.querySelector('.pcard .rn').onclick = () => openSettingsPage('about', 'About');
