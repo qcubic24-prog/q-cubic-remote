@@ -417,13 +417,17 @@ function phoneShape(hwnd, aspect) {
   if (!w32 || !w32.IsWindow(hwnd)) return;
   const d = screen.getPrimaryDisplay();
   const wa = d.workArea, k = d.scaleFactor;
-  const a = Math.min(3, Math.max(1.2, Number(aspect) || 2.1));
-  const h = wa.height;
-  const w = Math.max(360, Math.round(h / a));
+  // aspect = height / width of the phone screen: above 1 = phone upright, below 1 = phone sideways.
+  const a = Math.min(3, Math.max(0.3, Number(aspect) || 2.1));
+  // The biggest window of that shape that fits the PC screen, in the middle.
+  let h = wa.height, w = Math.round(h / a);
+  if (w > wa.width) { w = wa.width; h = Math.round(w * a); }
+  w = Math.max(360, w);
   const x = wa.x + Math.round((wa.width - w) / 2);
+  const y = wa.y + Math.round((wa.height - h) / 2);
   // A maximized window ignores new sizes, so un-maximize it first.
   if (w32.IsIconic(hwnd) || w32.IsZoomed(hwnd)) w32.ShowWindow(hwnd, SW_RESTORE);
-  const X = Math.round(x * k), Y = Math.round(wa.y * k), W = Math.round(w * k), H = Math.round(h * k);
+  const X = Math.round(x * k), Y = Math.round(y * k), W = Math.round(w * k), H = Math.round(h * k);
   w32.SetWindowPos(hwnd, 0, X, Y, W, H, SWP_SHOWWINDOW);
   bringToFront(hwnd);
   // Some apps finish their own layout a moment later; set the size again.
