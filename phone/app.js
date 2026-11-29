@@ -255,7 +255,10 @@ const sound = new Audio();
 sound.autoplay = true;
 function playSound(track) {
   sound.srcObject = new MediaStream([track]);
-  sound.play().catch(() => {});
+  sound.volume = 1;
+  sound.play().catch(() => toast('Tap the screen once to hear the PC'));
+  // Say so once the PC's sound really arrives.
+  track.onunmute = () => toast('PC sound is on');
 }
 function stopSound() { try { sound.pause(); sound.srcObject = null; } catch (e) {} }
 // Phones may block sound until the screen is touched once: start it on the first touch.
