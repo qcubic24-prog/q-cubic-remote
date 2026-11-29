@@ -125,3 +125,14 @@
 
 #qtoast { position: absolute; left: 50%; bottom: 66px; transform: translateX(-50%); z-index: 50; background: rgba(30,30,30,.95); color: #fff; padding: 9px 16px; border-radius: 4px; font-size: 14px; display: none; max-width: 90%; text-align: center; }
 #qnav button.on { background: rgba(255,255,255,.16); }
+
+/* mouse for emergencies: pointer + touchpad inside an open app */
+#qcur { position: absolute; width: 22px; height: 22px; margin: -2px 0 0 -4px; pointer-events: none; display: none; z-index: 5; filter: drop-shadow(0 1px 2px rgba(0,0,0,.8)); }
+#qcur svg { width: 100%; height: 100%; fill: #fff; stroke: #000; stroke-width: 1.2; }
+#qpad { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: none; gap: 8px; z-index: 6; background: rgba(20,24,32,.82); border-radius: 14px; padding: 8px; }
+#qpad button, #qpad #qpW { width: 64px; height: 48px; border-radius: 10px; border: 1px solid rgba(255,255,255,.25); background: rgba(255,255,255,.1); color: #fff; font-size: 17px; font-weight: 600; display: flex; align-items: center; justify-content: center; touch-action: none; user-select: none; }
+#qpad #qpW { width: 46px; font-size: 20px; }
+#qpad .down { background: rgba(0,120,215,.75); }
+#qappv.mouse #qcur, #qappv.mouse #qpad { display: flex; }
+#qappv.mouse #qcur { display: block; }
+#qnav button.on { background: rgba(255,255,255,.16); }
