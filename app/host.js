@@ -201,6 +201,7 @@ async function startAudio(s) {
     const st = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
     st.getVideoTracks().forEach((t) => t.stop());
     const a = st.getAudioTracks()[0];
+    if (!a) $('sound').textContent = 'Sound: Windows gave no sound to share.';
     if (!a || session !== s) { st.getTracks().forEach((t) => t.stop()); return; }
     a.contentHint = 'music';
     s.audio = st;
@@ -212,7 +213,8 @@ async function startAudio(s) {
       await s.audioSender.setParameters(p);
     } catch (e) {}
     log('audio on');
-  } catch (e) { log('audio failed ' + e.message); }
+    $('sound').textContent = 'Sound: sending this PC’s sound to the phone.';
+  } catch (e) { log('audio failed ' + e.message); $('sound').textContent = 'Sound: could not capture this PC’s sound (' + e.message + ').'; }
 }
 
 // Sharper start and music-quality stereo sound (the browser's defaults are made for video calls).
