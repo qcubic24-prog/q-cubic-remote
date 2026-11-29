@@ -139,14 +139,9 @@
           ws.send(packet(0x10, body));
         };
         ws.onerror = () => { clearTimeout(timer); fail(new Error('relay unreachable')); };
-        ws.onclose = () => {
-          this.ready = false;
-          clearInterval(this.ping);
-          clearTimeout(timer);
-          fail(new Error('relay closed'));
-          if (!this.closed && this.onclose) this.onclose();
-        };
+        ws.onclose = () => this._gone(timer, fail);
         ws.onmessage = (ev) => {
+          this.lastRx = Date.now();
           const chunk = new Uint8Array(ev.data);
           const merged = new Uint8Array(this.buf.length + chunk.length);
           merged.set(this.buf); merged.set(chunk, this.buf.length);
@@ -154,13 +149,28 @@
           this._drain((type) => {
             if (type === 0x20 && !done) {
               done = true; clearTimeout(timer); this.ready = true;
-              this.ping = setInterval(() => { try { ws.send(new Uint8Array([0xc0, 0])); } catch (e) {} }, 30000);
+              // Ping every 20 s. If the relay stays silent for 50 s the line is dead (Wi-Fi change,
+              // sleep, a dropped router connection): close it so a fresh connection is made.
+              this.lastRx = Date.now();
+              this.ping = setInterval(() => {
+                if (Date.now() - this.lastRx > 50000) { this._gone(null, () => {}); try { ws.close(); } catch (e) {} return; }
+                try { ws.send(new Uint8Array([0xc0, 0])); } catch (e) {}
+              }, 20000);
               for (const t of this.subs) this._sendSubscribe(t);
               resolve(this);
             }
           });
         };
       });
+    }
+    _gone(timer, fail) {
+      if (this.gone) return;
+      this.gone = true;
+      this.ready = false;
+      clearInterval(this.ping);
+      if (timer) clearTimeout(timer);
+      fail(new Error('relay closed'));
+      if (!this.closed && this.onclose) this.onclose();
     }
     _drain(onControl) {
       for (;;) {
