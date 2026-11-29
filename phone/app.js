@@ -38,7 +38,7 @@ function renderPcs() {
     const id = document.createElement('div'); id.className = 'id'; id.textContent = fmtId(p.id);
     grow.append(name, id);
     const go = document.createElement('button'); go.className = 'primary'; go.textContent = 'Connect';
-    go.onclick = () => connect({ id: p.id, secret: p.secret, name: p.name }, $('homeMsg'));
+    go.onclick = () => { auto.on = true; connect({ id: p.id, secret: p.secret, name: p.name }, $('homeMsg')); };
     const rm = document.createElement('button'); rm.className = 'remove'; rm.textContent = 'Remove';
     rm.setAttribute('aria-label', 'Remove ' + (p.name || 'PC'));
     rm.onclick = () => { const l = loadPcs(); l.splice(i, 1); savePcs(l); renderPcs(); };
@@ -70,9 +70,10 @@ $('pairBtn').onclick = () => connect({
 // ---------- connecting ----------
 function closeRelays() { relays.forEach((r) => r.close()); relays = []; }
 
-async function connect(target, msgEl) {
+async function connect(target, msgEl, quiet) {
+  clearTimeout(auto.timer);
   msgEl.style.color = '#C7D3E6';
-  msgEl.textContent = 'Finding your PC...';
+  msgEl.textContent = quiet ? 'Connecting to ' + (target.name || 'your PC') + '...' : 'Finding your PC...';
   closeRelays();
   const myAttempt = ++attempt;
   const pairing = !target.secret;
@@ -102,17 +103,50 @@ async function connect(target, msgEl) {
     r.subscribe(tp.outbox(sid));
     try { await r.connect(); relays.push(r); online++; r.publish(tp.inbox, JSON.stringify(env)); } catch (e) {}
   }));
-  if (!online) return fail(msgEl, 'No internet on this phone, or the relay is blocked.');
+  if (!online) {
+    if (!pairing) { waitForPc(target, msgEl, 'No internet on this phone yet.'); return; }
+    return fail(msgEl, 'No internet on this phone, or the relay is blocked.');
+  }
 
+  // Say hello again every 2.5 s until the PC answers (a message can be lost on the way).
+  const helloTimer = setInterval(() => {
+    if (answered || myAttempt !== attempt) { clearInterval(helloTimer); return; }
+    relays.forEach((r) => r.publish(tp.inbox, JSON.stringify(env)));
+  }, 2500);
   setTimeout(() => {
+    clearInterval(helloTimer);
     if (!answered && myAttempt === attempt) {
       closeRelays();
-      fail(msgEl, pairing
-        ? 'No answer. Check the PC ID and code, and that Q-CUBIC Remote is open on the PC.'
-        : 'Your PC did not answer. Is it on, online, and is Q-CUBIC Remote open?');
+      if (!pairing) { waitForPc(target, msgEl); return; }
+      fail(msgEl, 'No answer. Check the PC ID and code, and that Q-CUBIC Remote is open on the PC.');
     }
-  }, 15000);
+  }, 20000);
 }
+
+// ---------- connect by itself ----------
+// The phone connects to the last PC on its own: when the app opens, when it comes back to the
+// screen, and again every few seconds while that PC is off. "End" stops it until Connect is tapped.
+const auto = { on: true, timer: null };
+function waitForPc(target, msgEl, why) {
+  msgEl.style.color = '#C7D3E6';
+  msgEl.textContent = (why ? why + ' ' : '') + 'Waiting for ' + (target.name || 'your PC') + ' to come online. It connects by itself when the PC is on.';
+  clearTimeout(auto.timer);
+  if (auto.on) auto.timer = setTimeout(autoConnect, 8000);
+}
+function autoConnect() {
+  clearTimeout(auto.timer);
+  if (!auto.on || pc || document.hidden || !$('home').classList.contains('show')) return;
+  const p = loadPcs()[0];
+  if (!p || !p.secret) return;
+  connect({ id: p.id, secret: p.secret, name: p.name }, $('homeMsg'), true);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (pc && pc.connectionState === 'connected') return;
+  if (pc && pc.connectionState !== 'connected' && again.target) { reconnect($('homeMsg')); return; }
+  autoConnect();
+});
+window.addEventListener('online', () => { if (!pc) autoConnect(); });
 
 function phoneName() {
   const ua = navigator.userAgent;
@@ -142,7 +176,8 @@ async function answer(sdp, relay, tp, sid, key, kid, target, msgEl, ice) {
   const myPc = pc;
   let dropTimer = null;
   pc.ontrack = (e) => {
-    const stream = e.streams[0] || new MediaStream([e.track]);
+    if (e.track.kind === 'audio') { playSound(e.track); lowLatency(); return; }
+    const stream = new MediaStream([e.track]);
     $('video').srcObject = stream;
     $('qvideo').srcObject = stream;
     lowLatency();
@@ -169,18 +204,21 @@ async function answer(sdp, relay, tp, sid, key, kid, target, msgEl, ice) {
       closeRelays(); msgEl.textContent = '';
       const resumed = again.target && again.tries > 0;
       again = { target: target.secret ? target : null, tries: 0, timer: null };
+      if (target.secret) { const l = loadPcs(), i = l.findIndex((p) => p.id === target.id); if (i > 0) { l.unshift(l.splice(i, 1)[0]); savePcs(l); renderPcs(); } }
       if (resumed && window.QOS.resume && window.QOS.resume()) { show('none'); toast('Reconnected'); }
       else { show('none'); window.QOS.enter(target); }
     }
     if (s === 'disconnected') {
       toast('Connection unstable...');
       clearTimeout(dropTimer);
-      dropTimer = setTimeout(() => { if (pc === myPc && pc.connectionState !== 'connected') { pc.onconnectionstatechange = null; try { pc.close(); } catch (e) {} pc = null; if (!reconnect(msgEl)) { endView(); show(pairingPage(target)); } } }, 6000);
+      dropTimer = setTimeout(() => { if (pc === myPc && pc.connectionState !== 'connected') { pc.onconnectionstatechange = null; try { pc.close(); } catch (e) {} pc = null; if (!reconnect(msgEl)) { endView(); if (target.secret && auto.on) waitForPc(target, $('homeMsg')); else show(pairingPage(target)); } } }, 6000);
     }
     if (s === 'failed') {
       clearTimeout(dropTimer);
       if (reconnect(msgEl)) return;
-      endView(); fail(msgEl, 'Could not reach your PC. Check that the PC is on and online, then tap Connect.'); show(pairingPage(target));
+      endView();
+      if (target.secret && auto.on) { waitForPc(target, $('homeMsg')); return; }
+      fail(msgEl, 'Could not reach your PC. Check that the PC is on and online, then tap Connect.'); show(pairingPage(target));
     }
   };
   await pc.setRemoteDescription({ type: 'offer', sdp });
@@ -207,11 +245,21 @@ function endView() {
   if (pc) { try { pc.close(); } catch (e) {} pc = null; }
   channel = null;
   closeRelays();
-  // Shared with the Q-OS interface (qos.js)
-window.QCR = { send, enterView, endView, toast, channelOpen: () => !!(channel && channel.readyState === 'open') };
-renderPcs();
+  stopSound();
+  renderPcs();
   show('home');
 }
+
+// ---------- the PC's sound ----------
+const sound = new Audio();
+sound.autoplay = true;
+function playSound(track) {
+  sound.srcObject = new MediaStream([track]);
+  sound.play().catch(() => {});
+}
+function stopSound() { try { sound.pause(); sound.srcObject = null; } catch (e) {} }
+// Phones may block sound until the screen is touched once: start it on the first touch.
+document.addEventListener('touchend', () => { if (sound.srcObject && sound.paused) sound.play().catch(() => {}); }, { passive: true });
 
 // ---------- settings that stay on this phone ----------
 const PREFS = 'qcr.prefs.v2';
@@ -526,7 +574,7 @@ document.querySelectorAll('#menu [data-rotate]').forEach((b) => { b.onclick = ()
 document.querySelectorAll('#menu [data-key]').forEach((b) => { b.onclick = () => send({ t: 'key', k: b.dataset.key }); });
 document.querySelectorAll('#menu [data-combo]').forEach((b) => { b.onclick = () => send({ t: 'combo', keys: b.dataset.combo.split(',') }); });
 $('fsBtn').onclick = () => { const el = document.documentElement; (document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen()).catch(() => toast('Full screen not available here')); };
-$('endBtn').onclick = () => { $('menu').classList.remove('open'); endView(); };
+$('endBtn').onclick = () => { $('menu').classList.remove('open'); auto.on = false; endView(); };
 $('backQos').onclick = () => { $('menu').classList.remove('open'); $('view').style.display = 'none'; window.QOS.fromDesktop(); };
 
 function enterView() {
@@ -542,5 +590,7 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 // Shared with the Q-OS interface (qos.js)
-window.QCR = { send, enterView, endView, toast, channelOpen: () => !!(channel && channel.readyState === 'open') };
+window.QCR = { send, enterView, endView: () => { auto.on = false; endView(); }, toast, channelOpen: () => !!(channel && channel.readyState === 'open') };
 renderPcs();
+// Open straight into the last PC.
+setTimeout(autoConnect, 300);
